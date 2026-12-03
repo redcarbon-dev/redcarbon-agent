@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/redcarbon-dev/redcarbon-agent/compare/v0.4.0...v0.5.0) (2026-12-03)
+
+
+### Features
+
+* **update:** verify checksums signature when present, bind archive to tag (SLC-331) ([#43](https://github.com/redcarbon-dev/redcarbon-agent/issues/43)) ([9c7d9c8](https://github.com/redcarbon-dev/redcarbon-agent/commit/9c7d9c8578a6393cbf57328b93e7bf8dc4aeafd3))
+
 ## [0.4.0](https://github.com/redcarbon-dev/redcarbon-agent/compare/v0.3.0...v0.4.0) (2026-11-12)
 
 
