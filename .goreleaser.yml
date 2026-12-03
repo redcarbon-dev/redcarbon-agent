@@ -53,13 +53,3 @@ sboms:
     documents:
       - "{{ .ArtifactName }}.cdx.json"
     args: ["$artifact", "--output", "cyclonedx-json=$document", "--quiet"]
-
-# The signature envelope of the checksums file (internal/signature), published next to it
-# as <checksums file>.sig. The release workflow passes --skip=sign while no signing key is
-# configured; agents accept an unsigned release with a warning.
-signs:
-  - id: checksums
-    artifacts: checksum
-    cmd: go
-    args: ["run", "./internal/tools/signchecksums", "${artifact}", "${signature}"]
-    signature: "${artifact}.sig"

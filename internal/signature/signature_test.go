@@ -192,34 +192,6 @@ func TestOnlyP384Keys(t *testing.T) {
 
 	_, err = Sign(checksums, p256)
 	assert.ErrorContains(t, err, "ECDSA P-384")
-
-	der, err := x509.MarshalPKCS8PrivateKey(p256)
-	require.NoError(t, err)
-	_, err = ParsePrivateKeys(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-	assert.ErrorContains(t, err, "ECDSA P-384")
-}
-
-func TestParsePrivateKeys(t *testing.T) {
-	a, b := newKey(t, elliptic.P384()), newKey(t, elliptic.P384())
-	pkcs8, err := x509.MarshalPKCS8PrivateKey(a)
-	require.NoError(t, err)
-	sec1, err := x509.MarshalECPrivateKey(b)
-	require.NoError(t, err)
-
-	keys, err := ParsePrivateKeys(append(
-		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}),
-		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: sec1})...,
-	))
-	require.NoError(t, err)
-	require.Len(t, keys, 2)
-	assert.True(t, a.Equal(keys[0]))
-	assert.True(t, b.Equal(keys[1]))
-
-	_, err = ParsePrivateKeys([]byte("not a key"))
-	assert.ErrorContains(t, err, "no PEM private key found")
-
-	_, err = ParsePrivateKeys(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("garbage")}))
-	assert.EqualError(t, err, "signing key is not a valid private key")
 }
 
 func TestBuiltinKeysParse(t *testing.T) {
