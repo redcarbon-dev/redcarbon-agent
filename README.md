@@ -71,6 +71,8 @@ sudo ./svc.sh install <user>
 
 The agent supports automatic updates. The agent will check for updates every 24 hours and will download the latest version if available.
 
+Before replacing itself, the agent checks the archive against the release's `checksums.txt`. When the release also publishes `checksums.txt.sig`, the agent verifies that signature (ECDSA P-384 with SHA-384) against the public keys built into it (`internal/signature/trusted_keys.pem`) and refuses the update if it does not verify. A release without a signature is still accepted, with a warning in the log.
+
 ### Manual Update
 
 We suggest to use the automatic update feature, but if you want you can update the agent manually, in case of problems.

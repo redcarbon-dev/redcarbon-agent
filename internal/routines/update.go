@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,11 +22,13 @@ import (
 	"pkg.redcarbon.ai/internal/build"
 	"pkg.redcarbon.ai/internal/github"
 	"pkg.redcarbon.ai/internal/selfupdate"
+	"pkg.redcarbon.ai/internal/signature"
 )
 
 var (
 	downloadClient = &http.Client{Timeout: 10 * time.Minute}
 	executable     = selfupdate.Executable
+	trustedKeys    = signature.Builtin
 
 	// Release archives are a few tens of MiB and are buffered in memory to verify their checksum.
 	maxDownloadSize int64 = 256 << 20
@@ -59,12 +62,17 @@ func (r RoutineConfig) UpdateRoutine(ctx context.Context) {
 		return
 	}
 
+	// The archive name must carry the release's own version, not just the architecture. The
+	// signed checksums file lists archives by name, so this binds the signature to the tag:
+	// the signed files of an older release, re-uploaded under a newer tag, name the old
+	// version and match nothing here, which rules out a signed downgrade.
+	wantAsset := releaseArchiveName(rel.TagName, build.Architecture)
 	for _, asset := range rel.Assets {
-		if !strings.HasSuffix(asset.Name, fmt.Sprintf("_%s.tar.gz", build.Architecture)) {
+		if asset.Name != wantAsset {
 			continue
 		}
 
-		checksum, err := retrieveChecksumForAsset(ctx, asset.Name, rel.Assets)
+		checksum, err := r.retrieveChecksumForAsset(ctx, asset.Name, rel.Assets)
 		if err != nil {
 			r.Logger().Error("Error while retrieving the checksum for the latest version", "error", err)
 			return
@@ -117,7 +125,7 @@ func (r RoutineConfig) doUpdate(ctx context.Context, asset github.Asset, hexChec
 	return selfupdate.Replace(target, binary)
 }
 
-func retrieveChecksumForAsset(ctx context.Context, assetName string, assets []github.Asset) (string, error) {
+func (r RoutineConfig) retrieveChecksumForAsset(ctx context.Context, assetName string, assets []github.Asset) (string, error) {
 	for _, asset := range assets {
 		if !strings.HasSuffix(asset.Name, "checksums.txt") {
 			continue
@@ -128,10 +136,51 @@ func retrieveChecksumForAsset(ctx context.Context, assetName string, assets []gi
 			return "", err
 		}
 
+		// GoReleaser's signs pipe publishes the envelope as <checksums file>.sig (internal/signature).
+		if err := r.verifyChecksumsSignature(ctx, checksums, asset.Name+".sig", assets); err != nil {
+			return "", err
+		}
+
 		return findChecksum(checksums, assetName)
 	}
 
 	return "", errors.New("checksums file not found in the release")
+}
+
+// verifyChecksumsSignature checks the signature envelope published next to the checksums
+// file. A release without one is still accepted, with a warning: releases signed from the
+// start do not exist yet, and agents must keep updating. A signature that is present but
+// does not verify refuses the update.
+func (r RoutineConfig) verifyChecksumsSignature(ctx context.Context, checksums []byte, signatureName string, assets []github.Asset) error {
+	idx := slices.IndexFunc(assets, func(a github.Asset) bool { return a.Name == signatureName })
+	if idx < 0 {
+		r.Logger().WarnContext(ctx, "Release has no checksums signature, accepting it unverified", "asset", signatureName)
+		return nil
+	}
+
+	verifier, err := trustedKeys()
+	if err != nil {
+		return fmt.Errorf("loading the trusted signing keys: %w", err)
+	}
+
+	if verifier.Empty() {
+		r.Logger().WarnContext(ctx, "Agent has no trusted signing keys, skipping checksums signature verification", "asset", signatureName)
+		return nil
+	}
+
+	envelope, err := download(ctx, assets[idx].BrowserDownloadURL)
+	if err != nil {
+		return fmt.Errorf("downloading the checksums signature: %w", err)
+	}
+
+	kid, err := verifier.Verify(checksums, envelope)
+	if err != nil {
+		return fmt.Errorf("refusing the update, checksums signature does not verify: %w", err)
+	}
+
+	r.Logger().InfoContext(ctx, "Checksums signature verified", "key_id", kid)
+
+	return nil
 }
 
 func findChecksum(checksums []byte, assetName string) (string, error) {
@@ -221,4 +270,10 @@ func openInArchive(archive []byte, name string) (_ io.ReadCloser, err error) {
 			}{tr, gzr}, nil
 		}
 	}
+}
+
+// releaseArchiveName is the name GoReleaser gives the archive of a release for one platform
+// (.goreleaser.yml archives.name_template): redcarbon_<version without v>_<os>_<arch>.tar.gz.
+func releaseArchiveName(tag, architecture string) string {
+	return fmt.Sprintf("redcarbon_%s_%s.tar.gz", strings.TrimPrefix(tag, "v"), architecture)
 }

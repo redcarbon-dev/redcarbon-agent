@@ -5,9 +5,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +30,7 @@ import (
 	"pkg.redcarbon.ai/internal/build"
 	"pkg.redcarbon.ai/internal/config"
 	"pkg.redcarbon.ai/internal/github"
+	"pkg.redcarbon.ai/internal/signature"
 )
 
 const (
@@ -310,6 +316,25 @@ func TestUpdateRoutineMatchesChecksumByExactAssetName(t *testing.T) {
 	}
 }
 
+// An archive whose name carries another version is never installed, even when the checksums
+// file vouches for it: that is what binds a signed checksums file to the release tag, so the
+// signed files of an older release re-uploaded under tag v1.2.3 cannot downgrade the agent.
+func TestUpdateRoutineIgnoresArchiveOfAnotherVersion(t *testing.T) {
+	archive := releaseArchive(t)
+	const olderArchive = "redcarbon_1.1.0_linux_amd64.tar.gz"
+
+	target := installAgent(t)
+	done := make(chan bool, 1)
+
+	newReleaseServer(t,
+		releaseAsset{name: olderArchive, handler: serve(archive)},
+		releaseAsset{name: "redcarbon_1.1.0_checksums.txt", handler: serve([]byte(sha256Hex(archive) + "  " + olderArchive + "\n"))},
+	).routine(done).UpdateRoutine(t.Context())
+
+	assertBinary(t, target, "old-binary")
+	assert.Empty(t, done)
+}
+
 func TestUpdateRoutineRejectsFailedDownloads(t *testing.T) {
 	archive := releaseArchive(t)
 	checksums := []byte(sha256Hex(archive) + "  " + archiveName + "\n")
@@ -409,4 +434,118 @@ func TestUpdateRoutineSkipsWhenNotNewer(t *testing.T) {
 			assert.Equal(t, int32(1), rs.requests.Load(), "only the release metadata may be fetched")
 		})
 	}
+}
+
+const signatureName = checksumsName + ".sig"
+
+func newSigningKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+
+	return key
+}
+
+// trustKeys makes the update routine trust exactly keys, as if they were embedded at build time.
+func trustKeys(t *testing.T, keys ...*ecdsa.PrivateKey) {
+	t.Helper()
+
+	var pemKeys []byte
+	for _, key := range keys {
+		der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+		require.NoError(t, err)
+		pemKeys = append(pemKeys, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})...)
+	}
+
+	v, err := signature.NewVerifier(pemKeys)
+	require.NoError(t, err)
+
+	prev := trustedKeys
+	trustedKeys = func() (*signature.Verifier, error) { return v, nil }
+	t.Cleanup(func() { trustedKeys = prev })
+}
+
+func signedRelease(t *testing.T, signer *ecdsa.PrivateKey, tamper func(checksums []byte) []byte) []releaseAsset {
+	t.Helper()
+
+	archive := releaseArchive(t)
+	checksums := []byte(sha256Hex(archive) + "  " + archiveName + "\n")
+	env, err := signature.Sign(checksums, signer)
+	require.NoError(t, err)
+
+	if tamper != nil {
+		checksums = tamper(checksums)
+	}
+
+	return []releaseAsset{
+		{name: archiveName, handler: serve(archive)},
+		{name: checksumsName, handler: serve(checksums)},
+		{name: signatureName, handler: serve(env)},
+	}
+}
+
+func TestUpdateRoutineVerifiesChecksumsSignature(t *testing.T) {
+	trusted := newSigningKey(t)
+
+	tests := map[string]struct {
+		assets  func(t *testing.T) []releaseAsset
+		updated bool
+	}{
+		"valid signature": {
+			assets:  func(t *testing.T) []releaseAsset { return signedRelease(t, trusted, nil) },
+			updated: true,
+		},
+		"missing signature is accepted": {
+			assets:  validRelease,
+			updated: true,
+		},
+		"invalid signature": {
+			assets: func(t *testing.T) []releaseAsset {
+				// The attacker rewrites checksums.txt for its own archive but cannot re-sign it.
+				return signedRelease(t, trusted, func(c []byte) []byte { return append([]byte("0000  other.tar.gz\n"), c...) })
+			},
+		},
+		"unknown kid": {
+			assets: func(t *testing.T) []releaseAsset { return signedRelease(t, newSigningKey(t), nil) },
+		},
+		"signature not downloadable": {
+			assets: func(t *testing.T) []releaseAsset {
+				assets := signedRelease(t, trusted, nil)
+				assets[2].handler = func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
+				return assets
+			},
+		},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			trustKeys(t, trusted)
+			target := installAgent(t)
+			done := make(chan bool, 1)
+
+			newReleaseServer(t, tt.assets(t)...).routine(done).UpdateRoutine(t.Context())
+
+			if tt.updated {
+				assertBinary(t, target, newBinary)
+				assert.Len(t, done, 1)
+			} else {
+				assertBinary(t, target, "old-binary")
+				assert.Empty(t, done)
+			}
+		})
+	}
+}
+
+// A build with no trusted key cannot verify anything: it must keep updating, or agents
+// released before the first key existed would refuse the first signed release.
+func TestUpdateRoutineWithoutTrustedKeysAcceptsSignedRelease(t *testing.T) {
+	trustKeys(t)
+	target := installAgent(t)
+	done := make(chan bool, 1)
+
+	newReleaseServer(t, signedRelease(t, newSigningKey(t), nil)...).routine(done).UpdateRoutine(t.Context())
+
+	assertBinary(t, target, newBinary)
+	assert.Len(t, done, 1)
 }
