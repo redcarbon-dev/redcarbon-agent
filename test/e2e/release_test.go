@@ -110,6 +110,12 @@ type goreleaserConfig struct {
 		} `yaml:"files"`
 	} `yaml:"archives"`
 	Checksum map[string]any `yaml:"checksum"`
+	Signs    []struct {
+		Artifacts string   `yaml:"artifacts"`
+		Cmd       string   `yaml:"cmd"`
+		Args      []string `yaml:"args"`
+		Signature string   `yaml:"signature"`
+	} `yaml:"signs"`
 }
 
 // TestGoreleaserConfigMatchesEmulatedRelease fails when .goreleaser.yml drifts away from
@@ -155,4 +161,11 @@ func TestGoreleaserConfigMatchesEmulatedRelease(t *testing.T) {
 	assert.Equal(t, map[string]string{"assets/*": ".", "templates/*": "bin/templates"}, files)
 
 	assert.Nil(t, c.Checksum, "the e2e test emulates goreleaser's default checksum file name and sha256 algorithm")
+
+	// The update routine looks for the signature envelope at <checksums file>.sig.
+	require.Len(t, c.Signs, 1)
+	assert.Equal(t, "checksum", c.Signs[0].Artifacts)
+	assert.Equal(t, "${artifact}.sig", c.Signs[0].Signature)
+	assert.Equal(t, "go", c.Signs[0].Cmd)
+	assert.Equal(t, []string{"run", "./internal/tools/signchecksums", "${artifact}", "${signature}"}, c.Signs[0].Args)
 }

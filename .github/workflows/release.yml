@@ -62,12 +62,27 @@ jobs:
           go-version-file: go.mod
       - name: Install Syft (GoReleaser's sboms step)
         uses: anchore/sbom-action/download-syft@v0.24.3
+      # Agents verify the checksums signature when a release has one and accept an unsigned
+      # release with a warning, so a missing key skips signing rather than failing the release.
+      # A key that is set but not in internal/signature/trusted_keys.pem fails the release.
+      - name: Decide whether to sign the checksums file
+        id: sign
+        env:
+          CHECKSUMS_SIGNING_KEY: ${{ secrets.CHECKSUMS_SIGNING_KEY }}
+        run: |
+          if [ -n "$CHECKSUMS_SIGNING_KEY" ]; then
+            echo "args=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No checksums signing key configured: $TAG is published without a checksums signature"
+            echo "args=release --skip=sign" >> "$GITHUB_OUTPUT"
+          fi
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
           version: latest
-          args: release
+          args: ${{ steps.sign.outputs.args }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ env.TAG }}
           API_HOST: ${{ secrets.API_HOST }}
+          CHECKSUMS_SIGNING_KEY: ${{ secrets.CHECKSUMS_SIGNING_KEY }}
