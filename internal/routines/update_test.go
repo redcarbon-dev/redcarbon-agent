@@ -316,6 +316,25 @@ func TestUpdateRoutineMatchesChecksumByExactAssetName(t *testing.T) {
 	}
 }
 
+// An archive whose name carries another version is never installed, even when the checksums
+// file vouches for it: that is what binds a signed checksums file to the release tag, so the
+// signed files of an older release re-uploaded under tag v1.2.3 cannot downgrade the agent.
+func TestUpdateRoutineIgnoresArchiveOfAnotherVersion(t *testing.T) {
+	archive := releaseArchive(t)
+	const olderArchive = "redcarbon_1.1.0_linux_amd64.tar.gz"
+
+	target := installAgent(t)
+	done := make(chan bool, 1)
+
+	newReleaseServer(t,
+		releaseAsset{name: olderArchive, handler: serve(archive)},
+		releaseAsset{name: "redcarbon_1.1.0_checksums.txt", handler: serve([]byte(sha256Hex(archive) + "  " + olderArchive + "\n"))},
+	).routine(done).UpdateRoutine(t.Context())
+
+	assertBinary(t, target, "old-binary")
+	assert.Empty(t, done)
+}
+
 func TestUpdateRoutineRejectsFailedDownloads(t *testing.T) {
 	archive := releaseArchive(t)
 	checksums := []byte(sha256Hex(archive) + "  " + archiveName + "\n")

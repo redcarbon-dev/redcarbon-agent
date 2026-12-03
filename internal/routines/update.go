@@ -62,8 +62,13 @@ func (r RoutineConfig) UpdateRoutine(ctx context.Context) {
 		return
 	}
 
+	// The archive name must carry the release's own version, not just the architecture. The
+	// signed checksums file lists archives by name, so this binds the signature to the tag:
+	// the signed files of an older release, re-uploaded under a newer tag, name the old
+	// version and match nothing here, which rules out a signed downgrade.
+	wantAsset := releaseArchiveName(rel.TagName, build.Architecture)
 	for _, asset := range rel.Assets {
-		if !strings.HasSuffix(asset.Name, fmt.Sprintf("_%s.tar.gz", build.Architecture)) {
+		if asset.Name != wantAsset {
 			continue
 		}
 
@@ -265,4 +270,10 @@ func openInArchive(archive []byte, name string) (_ io.ReadCloser, err error) {
 			}{tr, gzr}, nil
 		}
 	}
+}
+
+// releaseArchiveName is the name GoReleaser gives the archive of a release for one platform
+// (.goreleaser.yml archives.name_template): redcarbon_<version without v>_<os>_<arch>.tar.gz.
+func releaseArchiveName(tag, architecture string) string {
+	return fmt.Sprintf("redcarbon_%s_%s.tar.gz", strings.TrimPrefix(tag, "v"), architecture)
 }
