@@ -43,3 +43,13 @@ archives:
         dst: .
       - src: templates/*
         dst: bin/templates
+
+# A CycloneDX SBOM (Syft) per archive, attached to the GitHub release and listed in
+# the checksums file. rc-cluster-fleet's sbom-sync uploads the linux_amd64 one of
+# the latest release to Dependency-Track (GITHUB_RELEASE_SBOMS).
+sboms:
+  - id: cyclonedx
+    artifacts: archive
+    documents:
+      - "{{ .ArtifactName }}.cdx.json"
+    args: ["$artifact", "--output", "cyclonedx-json=$document", "--quiet"]

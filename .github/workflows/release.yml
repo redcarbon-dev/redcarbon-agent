@@ -60,6 +60,8 @@ jobs:
         uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+      - name: Install Syft (GoReleaser's sboms step)
+        uses: anchore/sbom-action/download-syft@v0.24.3
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7.3.0
         with:
