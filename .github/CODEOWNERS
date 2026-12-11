@@ -1,0 +1,7 @@
+# A change to these paths needs the approval of a code owner before it merges: deploy/ is what
+# runs in dev on merge (and in prod on release), and .github/ is the CI that publishes it.
+# The org ruleset "deploy config reviewed by code owners" enforces it; platform-admins can bypass.
+# The rest of the repo needs a PR but no approval.
+/deploy/              @redcarbon-dev/product
+/.github/             @redcarbon-dev/product
+/.github/CODEOWNERS   @redcarbon-dev/product
